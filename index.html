@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' https://*.trycloudflare.com; base-uri 'none'; form-action 'none';">
 <title>Mira AI Studio — AI Portrait &amp; Style Studio</title>
 <meta name="description" content="Mira AI Studio v2 — 21+ Models, 154+ Poses, 7 Aspect Ratios, AI Portrait Editor, Visual Wardrobe &amp; Lossless PNG Output. 18+ Adults Only.">
 <meta name="robots" content="index, follow">
@@ -271,7 +271,7 @@ async function probeStudioHealth(baseUrl) {
   const origin = new URL(baseUrl).origin;
   const isTryCf = origin.toLowerCase().endsWith('.trycloudflare.com');
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 6500);
+  const timer = setTimeout(() => ctrl.abort(), 10000);
   try {
     const resp = await fetch(origin + '/api/status?t=' + Date.now(), {
       method: 'GET',
