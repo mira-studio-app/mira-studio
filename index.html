@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' https://*.trycloudflare.com; base-uri 'none'; form-action 'none';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' https://*.trycloudflare.com https://*.ts.net https://*.dpdns.org https://*.qzz.io; base-uri 'none'; form-action 'none';">
 <title>Mira AI Studio — AI Portrait &amp; Style Studio</title>
 <meta name="description" content="Mira AI Studio v2 — 21+ Models, 154+ Poses, 7 Aspect Ratios, AI Portrait Editor, Visual Wardrobe &amp; Lossless PNG Output. 18+ Adults Only.">
 <meta name="robots" content="index, follow">
@@ -193,8 +193,8 @@
 </div>
 <script>
 // Only redirect to explicitly allowlisted domains (prevents Open Redirect / phishing if live.json is tampered with).
-const ALLOWED_HOST_SUFFIXES = ['.trycloudflare.com'];
-const ALLOWED_EXACT_HOSTS = []; // Add your custom Named Tunnel domain here, e.g. 'studio.yourdomain.com'
+const ALLOWED_HOST_SUFFIXES = ['.trycloudflare.com', '.ts.net', '.dpdns.org', '.qzz.io'];
+const ALLOWED_EXACT_HOSTS = [];
 
 const COPY = {
   en: {
@@ -245,6 +245,16 @@ const RESERVED_TRYCF_SUBS = new Set([
   'tunnel', 'quick', 'auth', 'login', 'cdn', 'docs', 'blog', 'support'
 ]);
 
+const BARE_BLOCKED_HOSTS = new Set(['trycloudflare.com', 'ts.net', 'dpdns.org', 'qzz.io', 'localhost']);
+const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+function isValidLabels(prefix, exactCount) {
+  if (!prefix) return false;
+  const labels = prefix.split('.');
+  if (exactCount && labels.length !== exactCount) return false;
+  return labels.every(lbl => DNS_LABEL_RE.test(lbl));
+}
+
 function isAllowedTarget(rawUrl) {
   try {
     const u = new URL(rawUrl);
@@ -254,24 +264,34 @@ function isAllowedTarget(rawUrl) {
     if (u.pathname && u.pathname !== '/') return false;
     if (u.search || u.hash) return false;
     const host = (u.hostname || '').toLowerCase().replace(/\.$/, '');
-    if (!host || host === 'trycloudflare.com' || host === 'localhost') return false;
+    if (!host || BARE_BLOCKED_HOSTS.has(host) || host.endsWith('.local')) return false;
     if (ALLOWED_EXACT_HOSTS.includes(host)) return true;
     if (host.endsWith('.trycloudflare.com')) {
       const sub = host.slice(0, -'.trycloudflare.com'.length);
       if (!sub || sub.includes('.') || RESERVED_TRYCF_SUBS.has(sub)) return false;
       return /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(sub);
     }
-    return ALLOWED_HOST_SUFFIXES.some(sfx => host.endsWith(sfx) && host.length > sfx.length);
+    if (host.endsWith('.ts.net')) {
+      return isValidLabels(host.slice(0, -'.ts.net'.length), 2);
+    }
+    if (host.endsWith('.dpdns.org')) {
+      return isValidLabels(host.slice(0, -'.dpdns.org'.length), 0);
+    }
+    if (host.endsWith('.qzz.io')) {
+      return isValidLabels(host.slice(0, -'.qzz.io'.length), 0);
+    }
+    return false;
   } catch (_) {
     return false;
   }
 }
 
-async function probeStudioHealth(baseUrl) {
+async function probeStudioHealth(baseUrl, timeoutMs = 10000) {
   const origin = new URL(baseUrl).origin;
-  const isTryCf = origin.toLowerCase().endsWith('.trycloudflare.com');
+  const host = new URL(baseUrl).hostname.toLowerCase();
+  const isKnownTunnel = ALLOWED_HOST_SUFFIXES.some(sfx => host.endsWith(sfx));
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 10000);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const resp = await fetch(origin + '/api/status?t=' + Date.now(), {
       method: 'GET',
@@ -284,8 +304,8 @@ async function probeStudioHealth(baseUrl) {
     return !!(j && typeof j === 'object' && ('ok' in j || 'queue_length' in j));
   } catch (err) {
     // If a custom allowlisted domain does not expose CORS headers yet, allow only non-abort opaque fallback;
-    // for trycloudflare.com tunnels (which emit CORS headers on /api/status), fail closed on HTTP/405/network errors.
-    if (!isTryCf && err && err.name !== 'AbortError') return true;
+    // for managed Mira tunnel suffixes (which emit CORS headers on /api/status), fail closed on HTTP/405/network errors.
+    if (!isKnownTunnel && err && err.name !== 'AbortError') return true;
     return false;
   } finally {
     clearTimeout(timer);
@@ -319,11 +339,34 @@ async function checkLive() {
     const r = await fetch('./live.json?t=' + Date.now(), { cache: 'no-store' });
     if (!r.ok) throw new Error('offline');
     const data = await r.json();
-    const url = (data && typeof data.url === 'string') ? data.url.trim().replace(/\/+$/, '') : '';
-    if (!isAllowedTarget(url)) throw new Error('blocked');
-    const healthy = await probeStudioHealth(url);
-    if (!healthy) throw new Error('unhealthy');
-    const destUrl = buildSafeForwardUrl(url);
+    const rawList = [];
+    if (data && typeof data.url === 'string') {
+      rawList.push(data.url);
+    }
+    if (data && Array.isArray(data.urls)) {
+      for (const item of data.urls) {
+        if (typeof item === 'string') rawList.push(item);
+      }
+    }
+    const candidates = [];
+    for (const raw of rawList) {
+      const clean = raw.trim().replace(/\/+$/, '');
+      if (clean && !candidates.includes(clean) && isAllowedTarget(clean)) {
+        candidates.push(clean);
+      }
+    }
+    if (candidates.length === 0) throw new Error('blocked');
+    const perTryMs = candidates.length > 1 ? 6000 : 10000;
+    let healthyUrl = '';
+    for (const cand of candidates) {
+      const healthy = await probeStudioHealth(cand, perTryMs);
+      if (healthy) {
+        healthyUrl = cand;
+        break;
+      }
+    }
+    if (!healthyUrl) throw new Error('unhealthy');
+    const destUrl = buildSafeForwardUrl(healthyUrl);
     serverState = 'live';
     btn.href = destUrl;
     btn.classList.remove('hidden');
